@@ -17,28 +17,45 @@ internal sealed class WindowsMetrics(bool demo)
     private MetricsSnapshot? latest;
     private long activeUntil;
 
+    private readonly SemaphoreSlim wake = new(0, 1);
+
     public MetricsSnapshot? RequestSnapshot()
     {
-        Interlocked.Exchange(ref activeUntil, Environment.TickCount64 + 10_000);
+        var now = Environment.TickCount64;
+        if (Interlocked.Exchange(ref activeUntil, now + 10_000) <= now)
+        {
+            // Sampling was paused: start now instead of on the next 2-second tick.
+            try { wake.Release(); }
+            catch (SemaphoreFullException) { }
+        }
         return Volatile.Read(ref latest);
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
-        do
+        while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Environment.TickCount64 < Interlocked.Read(ref activeUntil))
             {
-                Volatile.Write(ref latest, await SampleAsync(cancellationToken));
+                try
+                {
+                    Volatile.Write(ref latest, await SampleAsync(cancellationToken));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // One failed reading must not stop monitoring until the agent restarts.
+                    Volatile.Write(ref latest, null);
+                }
             }
             else
             {
-                previousCpuTimes = null;
+                // GetSystemTimes is cheap: keep a baseline so the first reading after a pause has CPU load.
+                ReadCpuUsage();
                 Volatile.Write(ref latest, null);
             }
-        } while (await timer.WaitForNextTickAsync(cancellationToken));
+            await wake.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+        }
     }
 
     public async Task<MetricsSnapshot> SampleAsync(CancellationToken cancellationToken)
