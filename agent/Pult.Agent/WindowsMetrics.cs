@@ -9,7 +9,8 @@ namespace Pult.Agent;
 internal sealed record CpuMetrics(double? UsagePercent, double? TemperatureC);
 internal sealed record MemoryMetrics(ulong UsedBytes, ulong TotalBytes);
 internal sealed record GpuMetrics(string Id, string Name, double? UsagePercent, double? TemperatureC, MemoryMetrics? Memory);
-internal sealed record MetricsSnapshot(DateTimeOffset SampledAt, CpuMetrics Cpu, MemoryMetrics? Memory, GpuMetrics[] Gpus);
+internal sealed record FpsMetrics(double Current, double? Low1Percent, double? FrametimeMs);
+internal sealed record MetricsSnapshot(DateTimeOffset SampledAt, CpuMetrics Cpu, MemoryMetrics? Memory, GpuMetrics[] Gpus, FpsMetrics? Fps = null);
 
 internal sealed class WindowsMetrics(bool demo)
 {
@@ -62,13 +63,14 @@ internal sealed class WindowsMetrics(bool demo)
     {
         if (demo)
             return new(DateTimeOffset.UtcNow, new(23, 55), new(15UL << 30, 31UL << 30),
-                [new("demo-gpu", "Тестовая видеокарта", 12, 49, new(2UL << 30, 12UL << 30))]);
+                [new("demo-gpu", "Тестовая видеокарта", 12, 49, new(2UL << 30, 12UL << 30))], new(144, 118, 6.9));
 
-        var cpu = new CpuMetrics(ReadCpuUsage(), ReadAfterburnerCpuTemperature());
+        var afterburner = ReadAfterburner();
+        var cpu = new CpuMetrics(ReadCpuUsage(), afterburner.CpuTemperature);
         var memory = ReadMemory();
         var sampledAt = DateTimeOffset.UtcNow;
         var gpus = await ReadNvidiaAsync(cancellationToken);
-        return new(sampledAt, cpu, memory, gpus);
+        return new(sampledAt, cpu, memory, gpus, afterburner.Fps);
     }
 
     private double? ReadCpuUsage()
@@ -96,11 +98,13 @@ internal sealed class WindowsMetrics(bool demo)
         return new(memory.TotalPhysical - memory.AvailablePhysical, memory.TotalPhysical);
     }
 
-    private static double? ReadAfterburnerCpuTemperature()
+    /// <summary>CPU temperature and, while RivaTuner Statistics Server sees a game, its frame rate.</summary>
+    private static (double? CpuTemperature, FpsMetrics? Fps) ReadAfterburner()
     {
         // MAHM shared memory v2.0 from the MSI Afterburner SDK.
         const uint signature = 0x4D41484D;
         const uint cpuTemperature = 0x80;
+        const uint framerate = 0x50, frametime = 0x51, framerateLow1 = 0x55;
         const int valueOffset = 5 * 260;
         const int gpuOffset = valueOffset + 16;
         const int sourceOffset = valueOffset + 20;
@@ -109,7 +113,7 @@ internal sealed class WindowsMetrics(bool demo)
             using var mapping = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read);
             using var view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
             if (view.Capacity < 32 || view.ReadUInt32(0) != signature || view.ReadUInt32(4) != 0x20000)
-                return null;
+                return default;
 
             var headerSize = view.ReadUInt32(8);
             var count = view.ReadUInt32(12);
@@ -118,26 +122,35 @@ internal sealed class WindowsMetrics(bool demo)
             var age = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - timestamp;
             if (headerSize < 32 || entrySize < sourceOffset + sizeof(uint) || count > 1024 ||
                 headerSize + (long)count * entrySize > view.Capacity || age is < -2 or > 10)
-                return null;
+                return default;
 
+            double? temperature = null, fps = null, low = null, time = null;
             for (var index = 0; index < count; index++)
             {
                 var entry = headerSize + (long)index * entrySize;
-                if (view.ReadUInt32(entry + sourceOffset) != cpuTemperature || view.ReadUInt32(entry + gpuOffset) != uint.MaxValue)
-                    continue;
-
+                if (view.ReadUInt32(entry + gpuOffset) != uint.MaxValue)
+                    continue; // Per-core and per-GPU rows; the totals have no index.
+                var source = view.ReadUInt32(entry + sourceOffset);
                 var value = view.ReadSingle(entry + valueOffset);
-                if (view.ReadUInt32(20) != timestamp || view.ReadUInt32(0) != signature)
-                    return null;
-                return float.IsFinite(value) && value is >= -50 and <= 150 ? value : null;
+                // Afterburner writes FLT_MAX for "no data", e.g. frame rate with no game running.
+                if (source == cpuTemperature) temperature ??= Range(value, -50, 150);
+                else if (source == framerate) fps ??= Range(value, 0.1, 1000);
+                else if (source == framerateLow1) low ??= Range(value, 0.1, 1000);
+                else if (source == frametime) time ??= Range(value, 0.1, 10_000);
             }
+            if (view.ReadUInt32(20) != timestamp || view.ReadUInt32(0) != signature)
+                return default; // Afterburner rewrote the block while it was read.
+            return (temperature, fps is { } current ? new FpsMetrics(current, low, time) : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Afterburner is optional and may be closed or inaccessible.
         }
-        return null;
+        return default;
     }
+
+    private static double? Range(float value, double minimum, double maximum) =>
+        float.IsFinite(value) && value >= minimum && value <= maximum ? value : null;
 
     private static async Task<GpuMetrics[]> ReadNvidiaAsync(CancellationToken cancellationToken)
     {

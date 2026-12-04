@@ -91,8 +91,8 @@ internal static class IntegrationCheck
             break;
         }
         Check(snapshot is { Cpu: { UsagePercent: 23, TemperatureC: 55 }, Memory.UsedBytes: 15UL << 30,
-            Gpus: [{ UsagePercent: 12, TemperatureC: 49, Memory.UsedBytes: 2UL << 30 }] } &&
-            DateTimeOffset.UtcNow - snapshot.SampledAt < TimeSpan.FromSeconds(5), "metrics return all six values and a fresh timestamp");
+            Gpus: [{ UsagePercent: 12, TemperatureC: 49, Memory.UsedBytes: 2UL << 30 }], Fps: { Current: 144, Low1Percent: 118 } } &&
+            DateTimeOffset.UtcNow - snapshot.SampledAt < TimeSpan.FromSeconds(5), "metrics return all values, frame rate and a fresh timestamp");
         var partialGpu = WindowsMetrics.ParseNvidia("GPU-test, [N/A], 42.5, 0, 12227, NVIDIA GeForce RTX 5070");
         Check(partialGpu is [{ UsagePercent: null, TemperatureC: 42.5, Memory: { UsedBytes: 0, TotalBytes: 12227UL << 20 } }],
             "unavailable NVIDIA fields stay null and measured zero stays zero");
