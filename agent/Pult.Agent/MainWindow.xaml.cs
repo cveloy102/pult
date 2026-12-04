@@ -40,6 +40,7 @@ public partial class MainWindow : System.Windows.Window
     public MainWindow(AgentHost host, bool demo)
     {
         this.host = host; this.demo = demo; InitializeComponent(); ApplyTheme(host.Service.State.Theme);
+        SourceInitialized += (_, _) => ApplyTheme(host.Service.State.Theme);
         // "Как в системе": follow the Windows light/dark switch while the agent runs.
         SystemEvents.UserPreferenceChanged += (_, e) =>
         {
@@ -181,20 +182,30 @@ public partial class MainWindow : System.Windows.Window
         Page.Children.Add(Text("Не открывайте TCP 47591 и UDP 47592 в интернет: Пульт работает только в домашней сети.", 12, true));
         RunNetworkCheck();
     }
-    private void PairPage()
+    private void PairPage() => RenderPairing(false);
+    private void RenderPairing(bool metricsOnly)
     {
-        Clear("pair"); var (code, expires) = host.Service.BeginPairing(); codeExpires = expires;
-        Page.Children.Add(Heading("Подключить телефон"));
-        Page.Children.Add(Text("Отсканируй QR-код в приложении: Настройки → «Сканировать QR-код». Отпечаток и код проверятся сами.", 13, true));
-        qrImage = new System.Windows.Controls.Image { Source = QrImage(PairingLink.Create(AgentHost.Addresses, Protocol.Port, host.Fingerprint, code, host.Service.State.Name)), Width = 240, Height = 240, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 16) };
-        RenderOptions.SetBitmapScalingMode(qrImage, BitmapScalingMode.NearestNeighbor); Page.Children.Add(qrImage);
-        Page.Children.Add(Text("Без камеры: в приложении нажми «Найти ПК» или введи адрес ниже. Сверь отпечаток, затем введи код.", 13, true));
+        Clear("pair");
+        var (code, expires) = host.Service.BeginPairing(metricsOnly);
+        codeExpires = expires;
+        Page.Children.Add(Heading(metricsOnly ? "Подключить экран мониторинга" : "Подключить телефон"));
+        if (metricsOnly)
+        {
+            Page.Children.Add(Text("На экране мониторинга нажми «Подключить» и введи этот код: экран сам найдёт ПК в домашней сети. Этот доступ позволяет только читать показатели ПК.", 13, true));
+        }
+        else
+        {
+            Page.Children.Add(Text("Отсканируй QR-код в приложении: Настройки → «Сканировать QR-код». Отпечаток и код проверятся сами.", 13, true));
+            qrImage = new System.Windows.Controls.Image { Source = QrImage(PairingLink.Create(AgentHost.Addresses, Protocol.Port, host.Fingerprint, code, host.Service.State.Name)), Width = 240, Height = 240, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 16) };
+            RenderOptions.SetBitmapScalingMode(qrImage, BitmapScalingMode.NearestNeighbor); Page.Children.Add(qrImage);
+            Page.Children.Add(Text("Без камеры: в приложении нажми «Найти ПК» или введи адрес ниже. Сверь отпечаток, затем введи код.", 13, true));
+        }
         var addresses = new TextBox { Text = string.Join(" / ", AgentHost.Addresses.Select(x => $"https://{x}:{Protocol.Port}")), IsReadOnly = true, Margin = new Thickness(0, 4, 0, 18) }; Page.Children.Add(addresses);
         codeText = Text(code[..3] + " " + code[3..], 39); codeText.SetResourceReference(FontFamilyProperty, "Display"); codeText.Margin = new Thickness(0, 0, 0, 4);
         Page.Children.Add(codeText); Page.Children.Add(Text("Одноразовый код действует 2 минуты.", 12, true));
         Page.Children.Add(Text("Отпечаток сертификата", 12, true));
         var fingerprint = new TextBox { Text = string.Join(" ", Enumerable.Range(0, 16).Select(i => host.Fingerprint.Substring(i * 4, 4))), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 15) }; Page.Children.Add(fingerprint);
-        Page.Children.Add(Button("Создать новый код ↻", PairPage));
+        Page.Children.Add(Button("Создать новый код ↻", () => RenderPairing(metricsOnly)));
     }
     private static BitmapImage QrImage(string text)
     {
@@ -246,7 +257,7 @@ public partial class MainWindow : System.Windows.Window
     }
     private void RenderPhones()
     {
-        Clear("phones"); Page.Children.Add(Heading("Привязанные телефоны"));
+        Clear("phones"); Page.Children.Add(Heading("Привязанные устройства"));
         if (host.Service.Phones.Length == 0) Page.Children.Add(Text("Пока нет устройств. Подключи телефон с помощью одноразового кода.", 13, true));
         else
         {
@@ -256,13 +267,15 @@ public partial class MainWindow : System.Windows.Window
                 var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Auto) });
                 var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; grid.Children.Add(lines);
                 var name = Text(phone.Name, 15); name.Margin = new(); lines.Children.Add(name);
-                var paired = Text($"Привязан {phone.PairedAt.LocalDateTime:g}", 12, true); paired.Margin = new Thickness(0, 3, 0, 0); lines.Children.Add(paired);
-                var revoke = Button("Отозвать доступ ×", () => { if (MessageBox.Show($"Отозвать доступ телефона «{phone.Name}»?", "Пульт", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { host.Service.Revoke(phone.Id); RenderPhones(); } }, style: "Quiet");
+                var access = phone.MetricsOnly ? "Только метрики · " : "";
+                var paired = Text($"{access}Привязан {phone.PairedAt.LocalDateTime:g}", 12, true); paired.Margin = new Thickness(0, 3, 0, 0); lines.Children.Add(paired);
+                var revoke = Button("Отозвать доступ ×", () => { if (MessageBox.Show($"Отозвать доступ устройства «{phone.Name}»?", "Пульт", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { host.Service.Revoke(phone.Id); RenderPhones(); } }, style: "Quiet");
                 revoke.Margin = new(); revoke.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(revoke, 1); grid.Children.Add(revoke);
                 AddRow(card, grid, new Thickness(0, 12, 0, 12));
             }
         }
         Page.Children.Add(Button("Подключить телефон ↗", PairPage, true));
+        Page.Children.Add(Button("Подключить экран мониторинга ↗", () => RenderPairing(true)));
     }
     private void RenderSettings()
     {
@@ -317,6 +330,9 @@ public partial class MainWindow : System.Windows.Window
             : new[] { "#101010", "#181818", "#242220", "#E8E4D9", "#AAA79F", "#353535", "#F0443E", "#101010", "#8CDBAD", "#303030", "#79766E", "#E8E4D9", "#E8E4D9" };
         var names = new[] { "Base", "Surface", "Plate", "Ink", "Sub", "Line", "Accent", "AccentInk", "Online", "SwitchOff", "SwitchBorder", "ThumbOff", "ThumbOn" };
         for (var i = 0; i < names.Length; i++) System.Windows.Application.Current.Resources[names[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i]));
+        var dark = colors[0] == "#101010";
+        var caption = (Color)ColorConverter.ConvertFromString(colors[0]); var ink = (Color)ColorConverter.ConvertFromString(colors[3]);
+        foreach (System.Windows.Window window in System.Windows.Application.Current.Windows) TitleBar.Apply(window, dark, caption, ink);
     }
     private bool IsStartupEnabled() => demo ? demoStartup : StartupRegistration.IsEnabled;
     private void SetStartup(bool enabled)

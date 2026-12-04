@@ -22,6 +22,8 @@ public sealed class AgentHost : IAsyncDisposable
     private UdpClient? discovery;
     private readonly CancellationTokenSource cancellation = new();
     private Task? timerTask;
+    private Task? metricsTask;
+    private readonly WindowsMetrics metrics;
     public AgentService Service { get; }
     private readonly X509Certificate2 certificate;
     public string Fingerprint { get; }
@@ -37,6 +39,7 @@ public sealed class AgentHost : IAsyncDisposable
     {
         Directory.CreateDirectory(directory);
         Service = new(new FileStateStore(Path.Combine(directory, "settings.json")), new WindowsComputer(demo));
+        metrics = new(demo);
         certificate = CertificateStore.Load(directory);
         Fingerprint = Convert.ToHexString(SHA256.HashData(certificate.RawData));
     }
@@ -64,10 +67,18 @@ public sealed class AgentHost : IAsyncDisposable
         });
         app.MapGet("/api/info", () => Info);
         app.MapPost("/api/pair", (PairRequest request, HttpContext context) => { RequireJson(context); return Service.Pair(request, context.Connection.RemoteIpAddress!.ToString(), Info); });
-        app.MapGet("/api/status", (HttpContext context) => { Authenticate(context); return Service.Status(Version); });
+        app.MapGet("/api/status", (HttpContext context) => { Authenticate(context, metricsOnly: false); return Service.Status(Version); });
         app.MapPost("/api/command", (Command command, HttpContext context) => { RequireJson(context); return Service.Execute(Authenticate(context), command); });
+        app.MapGet("/api/metrics", (HttpContext context) =>
+        {
+            Authenticate(context, metricsOnly: true);
+            return metrics.RequestSnapshot() is { } snapshot
+                ? Results.Ok(snapshot)
+                : Results.Json(new { error = "Первый замер ещё не готов." }, statusCode: 503);
+        });
         try { await app.StartAsync(); server = app; }
         catch { await app.DisposeAsync(); throw; }
+        metricsTask = Task.Run(() => metrics.RunAsync(cancellation.Token));
         timerTask = Task.Run(async () =>
         {
             using var ticker = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -99,11 +110,15 @@ public sealed class AgentHost : IAsyncDisposable
         catch (ObjectDisposedException) { }
         catch (SocketException) { }
     }
-    private Phone Authenticate(HttpContext context)
+    private Phone Authenticate(HttpContext context, bool metricsOnly = false)
     {
         var header = context.Request.Headers.Authorization.ToString();
         var phone = header.StartsWith("Bearer ", StringComparison.Ordinal) ? Service.Authenticate(header[7..]) : null;
-        return phone ?? throw new RequestException(401, "Телефон не привязан или доступ отозван.");
+        if (phone is null)
+            throw new RequestException(401, "Устройство не привязано или доступ отозван.");
+        if (phone.MetricsOnly != metricsOnly)
+            throw new RequestException(403, metricsOnly ? "Подключи устройство в режиме мониторинга." : "У устройства есть доступ только к метрикам.");
+        return phone;
     }
     private static void RequireJson(HttpContext context) { if (!context.Request.HasJsonContentType()) throw new RequestException(415, "Нужен запрос application/json."); }
     public static bool IsLocal(IPAddress? address)
@@ -119,6 +134,11 @@ public sealed class AgentHost : IAsyncDisposable
     {
         cancellation.Cancel(); discovery?.Dispose();
         if (timerTask is not null) await timerTask;
+        if (metricsTask is not null)
+        {
+            try { await metricsTask; }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
         if (server is not null) { await server.StopAsync(); await server.DisposeAsync(); }
         cancellation.Dispose(); certificate.Dispose();
     }

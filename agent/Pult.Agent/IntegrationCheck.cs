@@ -61,7 +61,43 @@ internal static class IntegrationCheck
             Check(host.Service.LastTimerEvent?.Action == action && host.Service.LastTimerEvent.Event == "cancelled", $"HTTPS cancellation audit for {action}");
         }
         http.DefaultRequestHeaders.Add("Origin", "https://example.com"); var origin = await http.GetAsync("/api/status"); Check(origin.StatusCode == HttpStatusCode.Forbidden, "browser origins rejected"); http.DefaultRequestHeaders.Remove("Origin");
+        Check((await http.GetAsync("/api/metrics")).StatusCode == HttpStatusCode.Forbidden, "ordinary phone tokens cannot read metrics");
         host.Service.Revoke(pair.PhoneId); var revoked = await http.GetAsync("/api/status"); Check(revoked.StatusCode == HttpStatusCode.Unauthorized, "revoked phone rejected");
+        http.DefaultRequestHeaders.Authorization = null;
+        Check((await http.GetAsync("/api/metrics")).StatusCode == HttpStatusCode.Unauthorized, "metrics require a token");
+        Check(info!.Capabilities.Contains("metrics"), "agent advertises metrics");
+        var (metricsCode, _) = host.Service.BeginPairing(metricsOnly: true);
+        var wrongScope = await http.PostAsJsonAsync("/api/pair", new PairRequest(metricsCode, "Screen"));
+        Check(wrongScope.StatusCode == HttpStatusCode.Unauthorized, "monitoring code cannot issue a control token");
+        var monitorResponse = await http.PostAsJsonAsync("/api/pair", new PairRequest(metricsCode, "Screen", MetricsOnly: true));
+        monitorResponse.EnsureSuccessStatusCode();
+        var monitor = await monitorResponse.Content.ReadFromJsonAsync<PairResult>(Protocol.Json) ?? throw new Exception("monitor response");
+        http.DefaultRequestHeaders.Authorization = new("Bearer", monitor.Token);
+        Check(!host.Service.State.Phones.Any(x => x.Id == monitor.PhoneId) &&
+            host.Service.State.MetricsDevices.Any(x => x.Id == monitor.PhoneId), "monitor token is outside the legacy control list");
+        Check((await http.GetAsync("/api/status")).StatusCode == HttpStatusCode.Forbidden, "monitor token cannot read control status");
+        Check((await http.PostAsJsonAsync("/api/command", command)).StatusCode == HttpStatusCode.Forbidden, "monitor token cannot control PC");
+        MetricsSnapshot? snapshot = null;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            using var response = await http.GetAsync("/api/metrics");
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                await Task.Delay(150);
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+            snapshot = await response.Content.ReadFromJsonAsync<MetricsSnapshot>(Protocol.Json);
+            break;
+        }
+        Check(snapshot is { Cpu: { UsagePercent: 23, TemperatureC: 55 }, Memory.UsedBytes: 15UL << 30,
+            Gpus: [{ UsagePercent: 12, TemperatureC: 49, Memory.UsedBytes: 2UL << 30 }], Fps: { Current: 144, Low1Percent: 118 } } &&
+            DateTimeOffset.UtcNow - snapshot.SampledAt < TimeSpan.FromSeconds(5), "metrics return all values, frame rate and a fresh timestamp");
+        var partialGpu = WindowsMetrics.ParseNvidia("GPU-test, [N/A], 42.5, 0, 12227, NVIDIA GeForce RTX 5070");
+        Check(partialGpu is [{ UsagePercent: null, TemperatureC: 42.5, Memory: { UsedBytes: 0, TotalBytes: 12227UL << 20 } }],
+            "unavailable NVIDIA fields stay null and measured zero stays zero");
+        host.Service.Revoke(monitor.PhoneId);
+        Check((await http.GetAsync("/api/metrics")).StatusCode == HttpStatusCode.Unauthorized, "revocation removes monitoring access");
         Check(!AgentHost.IsLocal(IPAddress.Parse("8.8.8.8")) && AgentHost.IsLocal(IPAddress.Parse("192.168.1.2")), "LAN address boundary");
         File.WriteAllText(Path.Combine(directory, "integration-result.json"), JsonSerializer.Serialize(new { passed = checks.Count, checks }, Protocol.Json));
     }
