@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.4.1"
+  #define AppVersion "0.5.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\artifacts\agent-0.4.1"
+  #define SourceDir "..\artifacts\agent-0.5.0"
 #endif
 #ifndef OutputPath
   #define OutputPath "..\artifacts"
