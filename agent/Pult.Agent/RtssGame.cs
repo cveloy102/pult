@@ -48,7 +48,9 @@ internal static class RtssGame
                 long entry = arrayOffset + (long)index * entrySize;
                 var pid = (int)view.ReadUInt32(entry);
                 var time = view.ReadUInt32(entry + time1Offset);
-                if (pid <= 0 || time == 0 || view.ReadUInt32(entry + framesOffset) == 0 || now - time > 5000)
+                // RTSS stamps frames with its own clock read, which can be a few ms ahead of ours: compare signed.
+                var age = unchecked((int)(now - time));
+                if (pid <= 0 || time == 0 || view.ReadUInt32(entry + framesOffset) == 0 || Math.Abs(age) > 5000)
                     continue; // Hooked but not drawing frames now.
                 if (pid == foreground) { best = (pid, entry, uint.MaxValue); break; }
                 if (best is null || time > best.Value.Time) best = (pid, entry, time);
