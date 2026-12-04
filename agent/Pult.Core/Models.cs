@@ -16,7 +16,8 @@ public static class Protocol
     public static bool Equal(string a, string b) => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 }
 
-public sealed record Phone(string Id, string Name, string TokenHash, DateTimeOffset PairedAt, bool MetricsOnly = false);
+/// <summary>A paired device. UsbSerial is set for a screen the agent paired by itself over adb.</summary>
+public sealed record Phone(string Id, string Name, string TokenHash, DateTimeOffset PairedAt, bool MetricsOnly = false, string? UsbSerial = null);
 public sealed record TimerJob(string Id, string Action, DateTimeOffset DueAt);
 public sealed record TimerEvent(DateTimeOffset Time, string TimerId, string Action, string Event);
 public sealed record Receipt(string Id, string PhoneId, string PayloadHash, DateTimeOffset CreatedAt, string Status);
@@ -35,6 +36,8 @@ public sealed class AgentState
     public string Theme { get; set; } = Themes.System;
     public string ReleaseRepository { get; set; } = "cveloy102/pult";
     public bool CheckUpdates { get; set; } = true;
+    /// <summary>Pair and forward a desk screen by itself when it is plugged in over USB with debugging on.</summary>
+    public bool UsbScreens { get; set; } = true;
     public TimerJob? Timer { get; set; }
     public List<TimerEvent> TimerEvents { get; set; } = [];
     public List<Phone> Phones { get; set; } = [];
