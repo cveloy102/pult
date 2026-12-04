@@ -12,6 +12,11 @@ public sealed class AgentService
     private string? pairingCode;
     private DateTimeOffset pairingExpires;
     private bool pairingMetricsOnly;
+    // The USB code never appears on screen: the agent hands it to the screen over adb, and only a
+    // request through adb reverse (loopback) may use it.
+    private string? usbCode;
+    private string? usbSerial;
+    private DateTimeOffset usbExpires;
     private readonly Dictionary<string, (DateTimeOffset Start, int Count)> attempts = new();
     private DateTimeOffset lastTick;
     public AgentState State { get; }
@@ -55,6 +60,22 @@ public sealed class AgentService
         }
     }
 
+    /// <summary>A one-time metrics-only code for the screen with this adb serial; it replaces any earlier USB code.</summary>
+    public string BeginUsbPairing(string serial)
+    {
+        lock (gate)
+        {
+            usbCode = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+            usbSerial = serial;
+            usbExpires = time.GetUtcNow().AddMinutes(2);
+            return usbCode;
+        }
+    }
+
+    public bool HasUsbScreen(string serial) { lock (gate) return State.MetricsDevices.Any(x => x.UsbSerial == serial); }
+
+    public void SetUsbScreens(bool enabled) { lock (gate) { State.UsbScreens = enabled; store.Save(State); } }
+
     public PairResult Pair(PairRequest request, string address, AgentInfo info)
     {
         lock (gate)
@@ -68,6 +89,10 @@ public sealed class AgentService
                 attempts[key] = (attempt.Start, attempt.Count + 1);
                 if (attempt.Count >= (key == "*" ? 20 : 5)) throw new RequestException(429, "Слишком много попыток. Подожди две минуты.");
             }
+            if (usbCode is not null && now < usbExpires && request.MetricsOnly && !string.IsNullOrWhiteSpace(request.Code) &&
+                System.Net.IPAddress.TryParse(address, out var source) && System.Net.IPAddress.IsLoopback(source) &&
+                Protocol.Equal(usbCode, request.Code))
+                return PairUsb(request, info, now);
             if (string.IsNullOrWhiteSpace(request.Code) || pairingCode is null || now >= pairingExpires ||
                 request.MetricsOnly != pairingMetricsOnly || !Protocol.Equal(pairingCode, request.Code))
                 throw new RequestException(401, "Код неверный или истёк. Создай новый код на ПК.");
@@ -82,6 +107,27 @@ public sealed class AgentService
             pairingCode = null;
             return new(token, phone.Id, info);
         }
+    }
+
+    /// <summary>
+    /// Pairs the USB screen. A screen paired again replaces its earlier entry, including one
+    /// paired by hand under the same name, so replugging never piles up devices.
+    /// </summary>
+    private PairResult PairUsb(PairRequest request, AgentInfo info, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 80) throw new RequestException(400, "Укажи название устройства до 80 символов.");
+        var serial = usbSerial!;
+        var name = request.Name.Trim();
+        var replaced = State.MetricsDevices.Where(x => x.UsbSerial == serial || x.UsbSerial is null && x.Name == name).ToList();
+        if (State.MetricsDevices.Count - replaced.Count >= 20) throw new RequestException(409, "Сначала удали одно из привязанных устройств.");
+        var token = Protocol.Token();
+        var screen = new Phone(Guid.NewGuid().ToString("N"), name, Protocol.Hash(token), now, MetricsOnly: true, UsbSerial: serial);
+        State.MetricsDevices.RemoveAll(replaced.Contains);
+        State.MetricsDevices.Add(screen);
+        try { store.Save(State); }
+        catch { State.MetricsDevices.Remove(screen); State.MetricsDevices.AddRange(replaced); throw; }
+        usbCode = null; usbSerial = null;
+        return new(token, screen.Id, info);
     }
 
     public Phone? Authenticate(string token)

@@ -23,9 +23,13 @@ public sealed class AgentHost : IAsyncDisposable
     private readonly CancellationTokenSource cancellation = new();
     private Task? timerTask;
     private Task? metricsTask;
+    private Task? usbTask;
     private readonly WindowsMetrics metrics;
     public AgentService Service { get; }
+    /// <summary>The desk screen over USB; null in demo and test runs.</summary>
+    public AdbBridge? Usb { get; private set; }
     private readonly X509Certificate2 certificate;
+    private readonly string directory;
     public string Fingerprint { get; }
     public bool Running => server is not null;
     public bool DiscoveryRunning => discovery is not null;
@@ -38,6 +42,7 @@ public sealed class AgentHost : IAsyncDisposable
     public AgentHost(string directory, bool demo)
     {
         Directory.CreateDirectory(directory);
+        this.directory = directory;
         Service = new(new FileStateStore(Path.Combine(directory, "settings.json")), new WindowsComputer(demo));
         metrics = new(demo);
         certificate = CertificateStore.Load(directory);
@@ -87,6 +92,8 @@ public sealed class AgentHost : IAsyncDisposable
         });
         if (!loopbackOnly)
         {
+            Usb = new AdbBridge(Service, port, Path.Combine(directory, "usb.log"));
+            usbTask = Task.Run(() => Usb.RunAsync(cancellation.Token));
             try { discovery = new UdpClient(new IPEndPoint(IPAddress.Any, Protocol.DiscoveryPort)); _ = DiscoverAsync(); }
             catch (SocketException) { /* Manual connection remains available if discovery port is occupied. */ }
         }
@@ -134,6 +141,7 @@ public sealed class AgentHost : IAsyncDisposable
     {
         cancellation.Cancel(); discovery?.Dispose();
         if (timerTask is not null) await timerTask;
+        if (usbTask is not null) await usbTask;
         if (metricsTask is not null)
         {
             try { await metricsTask; }

@@ -267,7 +267,7 @@ public partial class MainWindow : System.Windows.Window
                 var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Auto) });
                 var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; grid.Children.Add(lines);
                 var name = Text(phone.Name, 15); name.Margin = new(); lines.Children.Add(name);
-                var access = phone.MetricsOnly ? "Только метрики · " : "";
+                var access = phone.MetricsOnly ? phone.UsbSerial is null ? "Только метрики · " : "Только метрики · по USB · " : "";
                 var paired = Text($"{access}Привязан {phone.PairedAt.LocalDateTime:g}", 12, true); paired.Margin = new Thickness(0, 3, 0, 0); lines.Children.Add(paired);
                 var revoke = Button("Отозвать доступ ×", () => { if (MessageBox.Show($"Отозвать доступ устройства «{phone.Name}»?", "Пульт", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { host.Service.Revoke(phone.Id); RenderPhones(); } }, style: "Quiet");
                 revoke.Margin = new(); revoke.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(revoke, 1); grid.Children.Add(revoke);
@@ -276,6 +276,14 @@ public partial class MainWindow : System.Windows.Window
         }
         Page.Children.Add(Button("Подключить телефон ↗", PairPage, true));
         Page.Children.Add(Button("Подключить экран мониторинга ↗", () => RenderPairing(true)));
+        Page.Children.Add(Section("// Экран по USB"));
+        Page.Children.Add(Text("Планшет-экран с включённой отладкой по USB Пульт подключает сам: пробрасывает порт и привязывает его только для метрик. Без кабеля экран находит ПК по Wi-Fi.", 13, true));
+        Page.Children.Add(Text(host.Usb?.Status is { Length: > 0 } usb ? usb : "Проверяю…", 13));
+        var usbOn = host.Service.State.UsbScreens;
+        Page.Children.Add(Button(usbOn ? "Выключить подключение по USB" : "Включить подключение по USB ↗", () =>
+        {
+            host.Service.SetUsbScreens(!usbOn); RenderPhones();
+        }, style: usbOn ? "Quiet" : null));
     }
     private void RenderSettings()
     {
