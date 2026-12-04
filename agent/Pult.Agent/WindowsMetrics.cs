@@ -9,7 +9,7 @@ namespace Pult.Agent;
 internal sealed record CpuMetrics(double? UsagePercent, double? TemperatureC);
 internal sealed record MemoryMetrics(ulong UsedBytes, ulong TotalBytes);
 internal sealed record GpuMetrics(string Id, string Name, double? UsagePercent, double? TemperatureC, MemoryMetrics? Memory);
-internal sealed record FpsMetrics(double Current, double? Low1Percent, double? FrametimeMs);
+internal sealed record FpsMetrics(double Current, double? Low1Percent, double? FrametimeMs, string? Game = null);
 internal sealed record MetricsSnapshot(DateTimeOffset SampledAt, CpuMetrics Cpu, MemoryMetrics? Memory, GpuMetrics[] Gpus, FpsMetrics? Fps = null);
 
 internal sealed class WindowsMetrics(bool demo)
@@ -63,14 +63,16 @@ internal sealed class WindowsMetrics(bool demo)
     {
         if (demo)
             return new(DateTimeOffset.UtcNow, new(23, 55), new(15UL << 30, 31UL << 30),
-                [new("demo-gpu", "Тестовая видеокарта", 12, 49, new(2UL << 30, 12UL << 30))], new(144, 118, 6.9));
+                [new("demo-gpu", "Тестовая видеокарта", 12, 49, new(2UL << 30, 12UL << 30))], new(144, 118, 6.9, "Тестовая игра"));
 
         var afterburner = ReadAfterburner();
         var cpu = new CpuMetrics(ReadCpuUsage(), afterburner.CpuTemperature);
         var memory = ReadMemory();
         var sampledAt = DateTimeOffset.UtcNow;
         var gpus = await ReadNvidiaAsync(cancellationToken);
-        return new(sampledAt, cpu, memory, gpus, afterburner.Fps);
+        // The game's name only matters while a frame rate is shown.
+        var fps = afterburner.Fps is { } frames ? frames with { Game = RtssGame.Current() } : null;
+        return new(sampledAt, cpu, memory, gpus, fps);
     }
 
     private double? ReadCpuUsage()

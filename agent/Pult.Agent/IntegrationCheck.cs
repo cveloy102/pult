@@ -91,8 +91,11 @@ internal static class IntegrationCheck
             break;
         }
         Check(snapshot is { Cpu: { UsagePercent: 23, TemperatureC: 55 }, Memory.UsedBytes: 15UL << 30,
-            Gpus: [{ UsagePercent: 12, TemperatureC: 49, Memory.UsedBytes: 2UL << 30 }], Fps: { Current: 144, Low1Percent: 118 } } &&
+            Gpus: [{ UsagePercent: 12, TemperatureC: 49, Memory.UsedBytes: 2UL << 30 }], Fps: { Current: 144, Low1Percent: 118, Game: "Тестовая игра" } } &&
             DateTimeOffset.UtcNow - snapshot.SampledAt < TimeSpan.FromSeconds(5), "metrics return all values, frame rate and a fresh timestamp");
+        Check(RtssGame.CleanTitle("Cyberpunk 2077 (C) 2020 by CD Projekt RED") == "Cyberpunk 2077" &&
+            RtssGame.CleanTitle("  PUBG: BATTLEGROUNDS  ") == "PUBG: BATTLEGROUNDS" && RtssGame.CleanTitle(" ") is null,
+            "game titles drop copyright notes and blank names");
         var partialGpu = WindowsMetrics.ParseNvidia("GPU-test, [N/A], 42.5, 0, 12227, NVIDIA GeForce RTX 5070");
         Check(partialGpu is [{ UsagePercent: null, TemperatureC: 42.5, Memory: { UsedBytes: 0, TotalBytes: 12227UL << 20 } }],
             "unavailable NVIDIA fields stay null and measured zero stays zero");
