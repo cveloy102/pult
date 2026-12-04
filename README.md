@@ -7,7 +7,7 @@
 Установите обе части.
 
 - **На телефон** — [скачать приложение для Android (APK)](https://github.com/cveloy102/pult/releases/download/android-v0.3.0/pult-android-0.3.0.apk).
-- **На компьютер** — [скачать агент для Windows (EXE)](https://github.com/cveloy102/pult/releases/download/agent-v0.4.1/pult-agent-0.4.1-win-x64-setup.exe).
+- **На компьютер** — [скачать агент для Windows (EXE)](https://github.com/cveloy102/pult/releases/download/agent-v0.5.0/pult-agent-0.5.0-win-x64-setup.exe).
 
 ## Первый запуск
 
@@ -32,13 +32,14 @@
 - Агент с окном, треем и включаемым автозапуском.
 - HTTPS, привязка по QR-коду или с ручной сверкой сертификата, временный код, отзыв доступа.
 - Проверка сети в агенте: тип сети и правила брандмауэра Windows, исправление в один клик.
+- Экран мониторинга на старом планшете: по USB агент сам пробрасывает порт и привязывает его только для метрик, без кабеля экран находит ПК по Wi-Fi. Нужен adb из Android SDK Platform-Tools.
 - Раздельные релизы и проверка обновлений Android/Windows.
 
 Управление курсором пока не планируется.
 
 ## Виджеты и параметры подключения
 
-Добавьте виджет через меню виджетов Android. Для запуска агента без установки есть [переносной архив в релизе Windows](https://github.com/cveloy102/pult/releases/tag/agent-v0.4.1). Установщик по умолчанию размещает агент в `%LOCALAPPDATA%\Programs\Pult` и включает запуск при входе в Windows.
+Добавьте виджет через меню виджетов Android. Для запуска агента без установки есть [переносной архив в релизе Windows](https://github.com/cveloy102/pult/releases/tag/agent-v0.5.0). Установщик по умолчанию размещает агент в `%LOCALAPPDATA%\Programs\Pult` и включает запуск при входе в Windows.
 
 Используйте частную сеть Windows. Агент принимает входящие подключения на TCP 47591 и UDP 47592 внутри домашней сети. Не открывайте эти порты в интернет. Команда `Pult.Agent.exe --network-check` сохраняет результат проверки в `%LOCALAPPDATA%\Pult\network-check.json`.
 
