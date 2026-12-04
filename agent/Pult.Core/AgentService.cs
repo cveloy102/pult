@@ -11,6 +11,7 @@ public sealed class AgentService
     private readonly TimeProvider time;
     private string? pairingCode;
     private DateTimeOffset pairingExpires;
+    private bool pairingMetricsOnly;
     private readonly Dictionary<string, (DateTimeOffset Start, int Count)> attempts = new();
     private DateTimeOffset lastTick;
     public AgentState State { get; }
@@ -43,12 +44,13 @@ public sealed class AgentService
     /// <summary>Cheap state for frequent UI refresh: no audio device enumeration.</summary>
     public (TimerJob? Timer, string? Error) Snapshot() { lock (gate) return (State.Timer, LastError); }
 
-    public (string Code, DateTimeOffset Expires) BeginPairing()
+    public (string Code, DateTimeOffset Expires) BeginPairing(bool metricsOnly = false)
     {
         lock (gate)
         {
             pairingCode = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
             pairingExpires = time.GetUtcNow().AddMinutes(2);
+            pairingMetricsOnly = metricsOnly;
             return (pairingCode, pairingExpires);
         }
     }
@@ -66,14 +68,17 @@ public sealed class AgentService
                 attempts[key] = (attempt.Start, attempt.Count + 1);
                 if (attempt.Count >= (key == "*" ? 20 : 5)) throw new RequestException(429, "Слишком много попыток. Подожди две минуты.");
             }
-            if (string.IsNullOrWhiteSpace(request.Code) || pairingCode is null || now >= pairingExpires || !Protocol.Equal(pairingCode, request.Code))
+            if (string.IsNullOrWhiteSpace(request.Code) || pairingCode is null || now >= pairingExpires ||
+                request.MetricsOnly != pairingMetricsOnly || !Protocol.Equal(pairingCode, request.Code))
                 throw new RequestException(401, "Код неверный или истёк. Создай новый код на ПК.");
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 80) throw new RequestException(400, "Укажи название телефона до 80 символов.");
-            if (State.Phones.Count >= 20) throw new RequestException(409, "Сначала удали один из привязанных телефонов.");
+            // Older agents only read Phones, so a downgrade cannot grant control to a monitoring token.
+            var devices = pairingMetricsOnly ? State.MetricsDevices : State.Phones;
+            if (devices.Count >= 20) throw new RequestException(409, "Сначала удали одно из привязанных устройств.");
             var token = Protocol.Token();
-            var phone = new Phone(Guid.NewGuid().ToString("N"), request.Name.Trim(), Protocol.Hash(token), now);
-            State.Phones.Add(phone);
-            try { store.Save(State); } catch { State.Phones.Remove(phone); throw; }
+            var phone = new Phone(Guid.NewGuid().ToString("N"), request.Name.Trim(), Protocol.Hash(token), now, pairingMetricsOnly);
+            devices.Add(phone);
+            try { store.Save(State); } catch { devices.Remove(phone); throw; }
             pairingCode = null;
             return new(token, phone.Id, info);
         }
@@ -83,11 +88,19 @@ public sealed class AgentService
     {
         if (token.Length != 64) return null;
         var hash = Protocol.Hash(token);
-        lock (gate) return State.Phones.FirstOrDefault(x => Protocol.Equal(x.TokenHash, hash));
+        lock (gate) return State.Phones.Concat(State.MetricsDevices).FirstOrDefault(x => Protocol.Equal(x.TokenHash, hash));
     }
 
-    public Phone[] Phones { get { lock (gate) return State.Phones.ToArray(); } }
-    public void Revoke(string id) { lock (gate) { State.Phones.RemoveAll(x => x.Id == id); store.Save(State); } }
+    public Phone[] Phones { get { lock (gate) return State.Phones.Concat(State.MetricsDevices).ToArray(); } }
+    public void Revoke(string id)
+    {
+        lock (gate)
+        {
+            State.Phones.RemoveAll(x => x.Id == id);
+            State.MetricsDevices.RemoveAll(x => x.Id == id);
+            store.Save(State);
+        }
+    }
     public TimerEvent? LastTimerEvent { get { lock(gate) return State.TimerEvents.LastOrDefault(); } }
     public TimerEvent[] TimerHistory { get { lock(gate) return State.TimerEvents.AsEnumerable().Reverse().ToArray(); } }
     public void CancelTimerLocal() { lock (gate) { if(State.Timer is {} timer)LogTimer(timer, "cancelled"); State.Timer = null; store.Save(State); LastError = null; } }
@@ -124,6 +137,7 @@ public sealed class AgentService
     {
         lock (gate)
         {
+            if (phone.MetricsOnly) throw new RequestException(403, "У устройства есть доступ только к метрикам.");
             if (!State.Phones.Any(x => x.Id == phone.Id)) throw new RequestException(401, "Доступ телефона отозван.");
             if (!Guid.TryParse(request.RequestId, out _)) throw new RequestException(400, "Нужен идентификатор запроса UUID.");
             Validate(request);
