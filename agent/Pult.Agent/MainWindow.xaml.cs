@@ -40,6 +40,7 @@ public partial class MainWindow : System.Windows.Window
     public MainWindow(AgentHost host, bool demo)
     {
         this.host = host; this.demo = demo; InitializeComponent(); ApplyTheme(host.Service.State.Theme);
+        SourceInitialized += (_, _) => ApplyTheme(host.Service.State.Theme);
         // "Как в системе": follow the Windows light/dark switch while the agent runs.
         SystemEvents.UserPreferenceChanged += (_, e) =>
         {
@@ -329,6 +330,9 @@ public partial class MainWindow : System.Windows.Window
             : new[] { "#101010", "#181818", "#242220", "#E8E4D9", "#AAA79F", "#353535", "#F0443E", "#101010", "#8CDBAD", "#303030", "#79766E", "#E8E4D9", "#E8E4D9" };
         var names = new[] { "Base", "Surface", "Plate", "Ink", "Sub", "Line", "Accent", "AccentInk", "Online", "SwitchOff", "SwitchBorder", "ThumbOff", "ThumbOn" };
         for (var i = 0; i < names.Length; i++) System.Windows.Application.Current.Resources[names[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i]));
+        var dark = colors[0] == "#101010";
+        var caption = (Color)ColorConverter.ConvertFromString(colors[0]); var ink = (Color)ColorConverter.ConvertFromString(colors[3]);
+        foreach (System.Windows.Window window in System.Windows.Application.Current.Windows) TitleBar.Apply(window, dark, caption, ink);
     }
     private bool IsStartupEnabled() => demo ? demoStartup : StartupRegistration.IsEnabled;
     private void SetStartup(bool enabled)
