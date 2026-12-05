@@ -9,7 +9,7 @@ public static class Protocol
     public const int Version = 1;
     public const int Port = 47591;
     public const int DiscoveryPort = 47592;
-    public static readonly string[] Capabilities = ["shutdown", "restart", "lock", "timer", "volume", "playPause", "audioOutput", "wakeOnLan", "metrics"];
+    public static readonly string[] Capabilities = ["shutdown", "restart", "lock", "timer", "volume", "playPause", "audioOutput", "wakeOnLan", "metrics", "codexLimits"];
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));

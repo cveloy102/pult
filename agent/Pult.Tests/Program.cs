@@ -78,6 +78,26 @@ Check(InstallerPackage.Select(installerRelease,"owner/repo") == installerAsset, 
 Check(InstallerPackage.Select(installerRelease with { Assets = [installerAsset with { Digest = null }] },"owner/repo") is null, "update rejects installer without digest");
 Check(InstallerPackage.Select(installerRelease with { Assets = [installerAsset with { Url = "https://example.com/setup.exe" }] },"owner/repo") is null, "update rejects foreign installer URL");
 Check(!InstallerPackage.IsDownloadUrl(new Uri("http://github.com/file")) && !InstallerPackage.IsDownloadUrl(new Uri("https://github.com.evil.example/file")), "installer redirects require exact trusted HTTPS hosts");
+var codexLine = """{"timestamp":"2026-12-05T08:01:00.355Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":48.0,"window_minutes":300,"resets_at":1796472094},"secondary":{"used_percent":34.0,"window_minutes":10080,"resets_at":1796909248},"plan_type":"plus"}}}""";
+var codex = CodexLimitsReader.Parse(codexLine);
+Check(codex is { Plan: "plus", FiveHour.UsedPercent: 48, Weekly.UsedPercent: 34 } && codex.FiveHour!.ResetsAt == DateTimeOffset.FromUnixTimeSeconds(1796472094), "Codex limits parsed from a session log line");
+Check(CodexLimitsReader.Parse(codexLine.Replace("\"codex\"", "\"other\"")) is null && CodexLimitsReader.Parse("""{"payload":{"rate_limits":null}}""") is null && CodexLimitsReader.Parse("{broken") is null, "Codex lines without usable limits are skipped");
+var swapped = CodexLimitsReader.Parse(codexLine.Replace("\"primary\"", "\"x\"").Replace("\"secondary\"", "\"primary\"").Replace("\"x\"", "\"secondary\""));
+Check(swapped is { FiveHour.WindowMinutes: 300, Weekly.WindowMinutes: 10080 }, "Codex windows sorted by length, not by name");
+var sessions = Path.Combine(Path.GetTempPath(), "pult-codex-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var day = Directory.CreateDirectory(Path.Combine(sessions, "2026", "12", "05")).FullName;
+    var log = Path.Combine(day, "rollout-a.jsonl");
+    File.WriteAllText(log, "{\"type\":\"session_meta\"}\n" + codexLine + "\n{\"type\":\"response_item\"}\n");
+    var reader = new CodexLimitsReader(sessions);
+    Check(reader.Read() is { FiveHour.UsedPercent: 48 }, "Codex limits read from the newest session log");
+    File.WriteAllText(Path.Combine(day, "rollout-b.jsonl"), "{\"type\":\"session_meta\"}\n");
+    File.SetLastWriteTimeUtc(Path.Combine(day, "rollout-b.jsonl"), DateTime.UtcNow.AddMinutes(1));
+    Check(reader.Read() is { Weekly.UsedPercent: 34 }, "a fresh session without limits keeps the last known ones");
+}
+finally { Directory.Delete(sessions, true); }
+Check(new CodexLimitsReader(Path.Combine(Path.GetTempPath(), "pult-missing-" + Guid.NewGuid().ToString("N"))).Read() is null, "no Codex logs means no limits");
 Check(TrayCountdown.Label(TimeSpan.FromSeconds(-1)) == "0с", "tray countdown never displays negative time");
 Check(TrayCountdown.Label(TimeSpan.FromSeconds(59.1)) == "1", "tray countdown rounds up at minute boundary");
 Check(TrayCountdown.Label(TimeSpan.FromSeconds(59)) == "59с", "tray shows seconds during last minute");
