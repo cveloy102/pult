@@ -35,6 +35,8 @@ HTTPS TCP 47591, discovery UDP 47592. Только локальные адрес
 - `gpus` — массив поддерживаемых видеокарт с полями `id`, `name`, `usagePercent`, `temperatureC` и `memory` в том же формате.
 - `fps` — `null`, если игра не идёт, иначе `current` (кадров в секунду), `low1Percent`, `frametimeMs` и `game` — название игры из заголовка окна или описания её файла (все три могут быть `null`). Берётся из MSI Afterburner, когда запущен RivaTuner Statistics Server.
 
+- `codex` — если объявлена возможность `codexLimits`: `null`, пока Codex на этом ПК не записал лимиты, иначе `updatedAt` (когда Codex их записал, UTC), `plan` (тариф, например `plus`, или `null`), `fiveHour` и `weekly`. Окно — `null` или `{usedPercent, windowMinutes, resetsAt}`, `resetsAt` в UTC. Агент читает их из журналов сессий Codex (`%USERPROFILE%\.codex\sessions`, или `CODEX_HOME`) и сам в OpenAI не обращается, поэтому значения обновляются, только пока Codex работает.
+
 Недоступные показатели передаются как `null`, отсутствие доступных видеокарт — как пустой массив. В этой версии данные видеокарт берутся из драйвера NVIDIA, температура CPU — из MSI Afterburner, если он уже запущен и отдаёт свежие данные. На первый запрос после паузы агент отвечает 503 и сразу начинает замер; снимок готов примерно через секунду. Пока клиент запрашивает метрики, агент собирает их раз в 2 секунды. Сбор приостанавливается через 10 секунд без запросов.
 
 `GET /api/status`, заголовок `Authorization: Bearer TOKEN`: `name`, `version`, `protocol`, `capabilities`, `timer`, `audio`, `error`, `outputs`, `wake`.
