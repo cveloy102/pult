@@ -19,7 +19,9 @@ public sealed class AgentHost : IAsyncDisposable
     public static readonly string Version = typeof(AgentHost).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
         .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
     private WebApplication? server;
-    private UdpClient? discovery;
+    private Task? discoveryTask;
+    private volatile bool discoveryReady;
+    private long lastDiscoveryLog = -60000;
     private readonly CancellationTokenSource cancellation = new();
     private Task? timerTask;
     private Task? metricsTask;
@@ -32,7 +34,7 @@ public sealed class AgentHost : IAsyncDisposable
     private readonly string directory;
     public string Fingerprint { get; }
     public bool Running => server is not null;
-    public bool DiscoveryRunning => discovery is not null;
+    public bool DiscoveryRunning => discoveryReady && discoveryTask is { IsCompleted: false };
     public AgentInfo Info => new(Service.State.Name, Version, Protocol.Version, Protocol.Capabilities, Fingerprint);
     public static string[] Addresses => NetworkInterface.GetAllNetworkInterfaces()
         .Where(x => x.OperationalStatus == OperationalStatus.Up && x.NetworkInterfaceType != NetworkInterfaceType.Loopback)
@@ -94,28 +96,63 @@ public sealed class AgentHost : IAsyncDisposable
         {
             Usb = new AdbBridge(Service, port, Path.Combine(directory, "usb.log"));
             usbTask = Task.Run(() => Usb.RunAsync(cancellation.Token));
-            try { discovery = new UdpClient(new IPEndPoint(IPAddress.Any, Protocol.DiscoveryPort)); _ = DiscoverAsync(); }
-            catch (SocketException) { /* Manual connection remains available if discovery port is occupied. */ }
+            discoveryTask = RunDiscoveryAsync(cancellation.Token);
         }
     }
-    private async Task DiscoverAsync()
+
+    private void LogDiscoveryError(SocketException error)
     {
-        var socket = discovery!;
+        long now = Environment.TickCount64;
+        if (now - lastDiscoveryLog < 60000) return;
+        lastDiscoveryLog = now;
         try
         {
-            while (!cancellation.IsCancellationRequested)
+            File.AppendAllText(Path.Combine(directory, "discovery.log"),
+                $"{DateTimeOffset.Now:O} UDP {error.SocketErrorCode} ({error.ErrorCode}), retrying{Environment.NewLine}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private async Task RunDiscoveryAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
             {
-                var packet = await socket.ReceiveAsync(cancellation.Token);
+                try
+                {
+                    using var socket = new UdpClient(new IPEndPoint(IPAddress.Any, Protocol.DiscoveryPort));
+                    discoveryReady = true;
+                    await DiscoverAsync(socket, token).ConfigureAwait(false);
+                }
+                catch (SocketException error) { LogDiscoveryError(error); }
+                finally { discoveryReady = false; }
+                await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    internal async Task DiscoverAsync(UdpClient socket, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                var packet = await socket.ReceiveAsync(token).ConfigureAwait(false);
                 if (!IsLocal(packet.RemoteEndPoint.Address) || packet.Buffer.Length > 100) continue;
                 var text = Encoding.UTF8.GetString(packet.Buffer);
                 if (!text.StartsWith("PULT_DISCOVER_V1:") || !Guid.TryParse(text[17..], out _)) continue;
                 var json = JsonSerializer.Serialize(new { requestId = text[17..], name = Info.Name, port = Protocol.Port, fingerprint = Fingerprint, protocol = Protocol.Version }, Protocol.Json);
-                await socket.SendAsync(Encoding.UTF8.GetBytes(json), packet.RemoteEndPoint, cancellation.Token);
+                await socket.SendAsync(Encoding.UTF8.GetBytes(json), packet.RemoteEndPoint, token).ConfigureAwait(false);
+            }
+            catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset)
+            {
+                // Windows reports a closed UDP peer on the next receive. The listener is still usable.
+                LogDiscoveryError(error);
             }
         }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (SocketException) { }
     }
     private Phone Authenticate(HttpContext context, bool metricsOnly = false)
     {
@@ -139,7 +176,8 @@ public sealed class AgentHost : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        cancellation.Cancel(); discovery?.Dispose();
+        cancellation.Cancel();
+        if (discoveryTask is not null) await discoveryTask;
         if (timerTask is not null) await timerTask;
         if (usbTask is not null) await usbTask;
         if (metricsTask is not null)
