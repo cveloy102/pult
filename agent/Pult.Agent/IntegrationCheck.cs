@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -15,6 +16,37 @@ internal static class IntegrationCheck
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://127.0.0.1:47599"), Timeout = TimeSpan.FromSeconds(10) };
         var checks = new List<string>();
         void Check(bool condition, string label) { if (!condition) throw new InvalidOperationException(label); checks.Add(label); }
+        using (var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        using (var client = new UdpClient(AddressFamily.InterNetwork))
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            var endpoint = (IPEndPoint)listener.Client.LocalEndPoint!;
+            static byte[] Request(Guid id) => System.Text.Encoding.UTF8.GetBytes($"PULT_DISCOVER_V1:{id}");
+            // Queue a request and close its source port before the listener can reply.
+            using (var gone = new UdpClient(AddressFamily.InterNetwork))
+                await gone.SendAsync(Request(Guid.NewGuid()), endpoint, timeout.Token);
+            var loop = host.DiscoverAsync(listener, timeout.Token);
+            try
+            {
+                await Task.Delay(150, timeout.Token);
+                for (int i = 0; i < 2; i++)
+                {
+                    var id = Guid.NewGuid();
+                    await client.SendAsync(Request(id), endpoint, timeout.Token);
+                    var reply = await client.ReceiveAsync(timeout.Token);
+                    using var json = JsonDocument.Parse(reply.Buffer);
+                    Check(reply.RemoteEndPoint.Equals(endpoint) && json.RootElement.GetProperty("requestId").GetGuid() == id
+                        && json.RootElement.GetProperty("fingerprint").GetString() == host.Fingerprint,
+                        $"UDP discovery after closed peer, request {i + 1}");
+                }
+            }
+            finally
+            {
+                timeout.Cancel();
+                try { await loop.WaitAsync(TimeSpan.FromSeconds(2)); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+            }
+        }
         using (var iconStream = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/pult.ico")).Stream)
         using (var original = new System.Drawing.Icon(iconStream, 32, 32))
         {
