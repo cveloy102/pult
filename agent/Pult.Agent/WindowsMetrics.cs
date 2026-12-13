@@ -15,7 +15,7 @@ internal sealed record MetricsSnapshot(DateTimeOffset SampledAt, CpuMetrics Cpu,
 internal sealed class WindowsMetrics(bool demo)
 {
     private (long Idle, long Total)? previousCpuTimes;
-    private readonly CodexLimitsReader codex = CodexLimitsReader.ForCurrentUser();
+    private readonly CodexAccount codex = new();
     private MetricsSnapshot? latest;
     private long activeUntil;
 
@@ -33,7 +33,11 @@ internal sealed class WindowsMetrics(bool demo)
         return Volatile.Read(ref latest);
     }
 
-    public async Task RunAsync(CancellationToken cancellationToken)
+    public Task RunAsync(CancellationToken cancellationToken) =>
+        demo ? SampleLoopAsync(cancellationToken) :
+            Task.WhenAll(SampleLoopAsync(cancellationToken), codex.RunAsync(cancellationToken));
+
+    private async Task SampleLoopAsync(CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -65,7 +69,7 @@ internal sealed class WindowsMetrics(bool demo)
         if (demo)
             return new(DateTimeOffset.UtcNow, new(23, 55), new(15UL << 30, 31UL << 30),
                 [new("demo-gpu", "Тестовая видеокарта", 12, 49, new(2UL << 30, 12UL << 30))], new(144, 118, 6.9, "Тестовая игра"),
-                new(DateTimeOffset.UtcNow.AddMinutes(-2), "plus", new(48, 300, DateTimeOffset.UtcNow.AddHours(3)), new(34, 10080, DateTimeOffset.UtcNow.AddDays(5))));
+                new(DateTimeOffset.UtcNow, "plus", new(48, 300, DateTimeOffset.UtcNow.AddHours(3)), new(34, 10080, DateTimeOffset.UtcNow.AddDays(5))));
 
         var afterburner = ReadAfterburner();
         var cpu = new CpuMetrics(ReadCpuUsage(), afterburner.CpuTemperature);
@@ -74,7 +78,7 @@ internal sealed class WindowsMetrics(bool demo)
         var gpus = await ReadNvidiaAsync(cancellationToken);
         // The game's name only matters while a frame rate is shown.
         var fps = afterburner.Fps is { } frames ? frames with { Game = RtssGame.Current() } : null;
-        return new(sampledAt, cpu, memory, gpus, fps, codex.Read());
+        return new(sampledAt, cpu, memory, gpus, fps, codex.Latest);
     }
 
     private double? ReadCpuUsage()
